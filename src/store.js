@@ -19,6 +19,8 @@ create index if not exists items_msg on items (msg);
 create index if not exists items_grp on items (grp);
 -- The newest page of each meeting: the app fetches it (server.js), its item only says that there is one.
 create table if not exists pages (file text primary key, meeting text not null, device integer not null, html text not null, at integer not null);
+-- Chats the user was put through to (lines.js). before: whom it notified, kept while that is off. state: on, leaving, off.
+create table if not exists lines (chat text primary key, title text not null, since integer not null, state text not null, before text);
 create table if not exists notices (seq integer primary key autoincrement, id text not null, kind text not null, body text not null, at integer not null,
   tries integer not null default 0, next integer not null, state text not null, why text);
 create table if not exists kv (k text primary key, v text not null);
@@ -33,6 +35,8 @@ export function openStore(file) {
   // that link and not used yet. used: hash of the link's key, once it was exchanged.
   const has = new Set(db.prepare('pragma table_info(devices)').all().map((c) => c.name));
   for (const [c, type] of [['invited', 'integer'], ['pending', 'text'], ['used', 'text']]) if (!has.has(c)) db.exec(`alter table devices add column ${c} ${type}`);
+  // line: the chat a call, a message or an item belongs to; null: the usual one.
+  for (const t of ['calls', 'messages', 'items']) if (!db.prepare(`pragma table_info(${t})`).all().some((c) => c.name === 'line')) db.exec(`alter table ${t} add column line text`);
   if (file !== ':memory:') fs.chmodSync(file, 0o600);
   const ready = new Map();
   const q = (sql) => {

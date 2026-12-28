@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { compose } from './instructions.js';
 import { restAfter } from './pieces.js';
 import { createMeetings } from './meetings.js';
+import { briefing } from './lines.js';
 
 export const LIMITS = {
   reachMs: 10 * 60_000, // not at the agent by then: given back as failed
@@ -17,6 +18,7 @@ export const LIMITS = {
   noticeMs: 24 * 3600_000,
   noticeRunMs: 30_000,
   pageMs: 400, // a meeting's page: so long nothing more is written to it before it is read
+  lineMs: 1000, // how often it is looked whether the user left a chat they were put through to
   repeatEvery: 50, // messages after which the agent gets the whole instructions again, whatever happened
 };
 // new, sending (no telling yet whether it arrived), queued (in the agent's own waiting line), there, working,
@@ -41,9 +43,10 @@ const mark = (n) => Array(n).fill('?').join(',');
 /**
  * instructions: () => parts. commands: {onProblem, onReport, onData}, shell commands. filesDir: where uploads are.
  * meetings: own | usual | off (meetings.js).
+ * name: what the usual chat is called. back: the command by which a chat gives the user back to it.
  * send(device, frame) puts a frame on that device's connection, if there is one; online(device) says whether there is.
  */
-export function createCore({ store, instructions, commands = {}, link = null, filesDir = '', meetingsDir = '', meetings: way = 'off', limits = {}, log = () => {} }) {
+export function createCore({ store, name = 'Agent', back = '', instructions, commands = {}, link = null, filesDir = '', meetingsDir = '', meetings: way = 'off', limits = {}, log = () => {} }) {
   const L = { ...LIMITS, ...limits };
   const now = () => Date.now();
   let connector = null;
@@ -82,12 +85,12 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
     for (const [d, f] of out) send(d, f);
     return r;
   };
-  function put(device, t, { to = null, call = null, grp = null, raw = null, title = null, fate = null, ...rest }) {
+  function put(device, t, { to = null, call = null, grp = null, raw = null, title = null, fate = null, line = null, ...rest }) {
     store.run('update devices set n=n+1 where id=?', device);
     const { n } = store.get('select n from devices where id=?', device);
     const at = now();
     const frame = { n, t, ...(t === 'page' ? {} : { to }), ...(t === 'say' ? { call } : {}), ...(t === 'insert' ? { title } : {}), ...rest, at };
-    store.run('insert into items (device,n,t,msg,call,frame,raw,title,grp,fate,at) values (?,?,?,?,?,?,?,?,?,?,?)', device, n, t, t === 'page' ? rest.meeting : to, call, JSON.stringify(frame), raw, title, grp, fate, at);
+    store.run('insert into items (device,n,t,msg,call,frame,raw,title,grp,fate,at,line) values (?,?,?,?,?,?,?,?,?,?,?,?)', device, n, t, t === 'page' ? rest.meeting : to, call, JSON.stringify(frame), raw, title, grp, fate, at, line);
     outbox.push([device, frame]);
   }
   const since = (device, n) => store.all('select frame from items where device=? and n>? order by n', device, n).map((r) => JSON.parse(r.frame));
@@ -119,7 +122,7 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
     const there = tx(() => notice('device', `device-${device}-${now()}`, { kind: 'device', id: `device-${device}`, text, inserts: [], link }));
     log('app', `device ${device} is here for the first time${there ? '' : '; no onProblem command is set that would say so'}`);
   }
-  const callsOpen = () => store.all("select c.device, c.id, c.state from calls c join devices d on d.id=c.device where c.state!='ended' and d.revoked is null");
+  const callsOpen = () => store.all("select c.device, c.id, c.state, c.line from calls c join devices d on d.id=c.device where c.state!='ended' and d.revoked is null");
   const gone = new Map(); // device -> timer
   /** The connection of a device came or went. */
   function connection(device, on) {
@@ -340,8 +343,11 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
       const call = typeof f.call === 'string' && f.call ? f.call.slice(0, 100) : null;
       noteMissed(device, missedOf(f));
       if (call && source === 'call' && callState(device, call) !== 'on') begin(device, call, f.at); // its start got lost; one that is over stays over
-      store.run("insert into messages (id,device,call,source,text,at,received,parts,files,state) values (?,?,?,?,?,?,?,?,?,'new')",
-        f.id, device, call, source, text, Number.isSafeInteger(f.at) ? f.at : null, now(), JSON.stringify(parts), JSON.stringify(files));
+      const line = source === 'call' && call ? store.get('select line from calls where device=? and id=?', device, call).line : null;
+      // Words that come after the user left, late or from a call that was cut off: it is with them once more.
+      if (line) store.run("update lines set state='on', since=? where chat=? and state='off'", now(), line);
+      store.run("insert into messages (id,device,call,source,text,at,received,parts,files,line,state) values (?,?,?,?,?,?,?,?,?,?,'new')",
+        f.id, device, call, source, text, Number.isSafeInteger(f.at) ? f.at : null, now(), JSON.stringify(parts), JSON.stringify(files), line);
       log('said', `${f.id} from device ${device} (${source}, ${text.length} letters${files.length ? `, ${files.length} files` : ''})`);
     }
     return null;
@@ -367,18 +373,76 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
   };
 
   function prompt(m) {
-    const ins = instructions();
-    const was = store.getKv('instructed');
+    const line = m.line && store.get('select * from lines where chat=?', m.line);
+    const ins = line ? { ...instructions(), instructions: briefing({ title: line.title, name, back }) } : instructions();
+    const was = store.getKv(instructed(m.line));
     const full = connector.forgets || !was || was.hash !== ins.hash || was.count >= L.repeatEvery;
     // A dictation comes from someone who can look at the conversation; a call has to say what was missed in the last one.
     // Whichever device that was on; what is owed of a call still on elsewhere belongs to that one.
     const items = m.call
-      ? store.all("select i.* from items i left join calls c on c.device=i.device and c.id=i.call where i.fate='owed' and (i.device=? or c.state='ended') order by i.at, i.device, i.n", m.device)
+      ? store.all("select i.* from items i left join calls c on c.device=i.device and c.id=i.call where i.fate='owed' and i.line is ? and (i.device=? or c.state='ended') order by i.at, i.device, i.n", m.line, m.device)
       : [];
     const files = JSON.parse(m.files).map((x) => ({ ...x, path: path.join(filesDir, x.file) }));
     const message = { id: m.id, device: m.device, source: m.source, call: m.call, text: m.text, at: m.at, parts: JSON.parse(m.parts), files };
     message.prompt = compose(ins, message, { unheard: unheard(items, m.call).filter((g) => g.rest), full });
-    return { message, items, sent: () => store.setKv('instructed', { hash: ins.hash, count: full ? 1 : was.count + 1 }) };
+    return { message, items, sent: () => store.setKv(instructed(m.line), { hash: ins.hash, count: full ? 1 : was.count + 1 }) };
+  }
+
+  // ---- the chats the user was put through to (lines.js)
+
+  const instructed = (line) => (line ? 'instructed:' + line : 'instructed');
+  const others = new Map(); // chat -> its connector, started
+  async function connectorOf(line) {
+    if (!line) return connector;
+    if (!others.has(line)) {
+      const c = connector.line(line);
+      others.set(line, c.start(agentOf(line)).then(() => c));
+    }
+    return others.get(line);
+  }
+  let tending = null;
+  /** Nobody has to say that a line ends: it does when no call goes to it, and its last answer is written. */
+  const tend = () => (tending ||= tendLines().finally(() => (tending = null)));
+  async function tendLines() {
+    for (const l of store.all("select * from lines where state!='off'")) {
+      if (stopping) return;
+      try {
+        await tendLine(l);
+      } catch (ex) {
+        if (stopping) return;
+        log('error', `the chat the user was put through to, ${l.chat}: ${ex.message}`);
+        if (ex.permanent) await endLine(l.chat);
+      }
+    }
+  }
+  const goesTo = (chat) => callsOpen().some((c) => c.line === chat && c.state === 'on');
+  async function tendLine({ chat, state, before, since }) {
+    await connectorOf(chat); // its news is heard from now on, and an answer still missing after a restart
+    if (goesTo(chat)) {
+      if (before !== null) return;
+      // Written down first: after a stop in between it is still known.
+      store.run('update lines set before=? where chat=?', await connector.wakes(chat), chat);
+      return void (await connector.setWakes(chat, connector.quiet));
+    }
+    if (state === 'on') {
+      store.run("update lines set state='leaving' where chat=?", chat);
+      log('line', `the user left ${chat}`);
+    }
+    if (store.get(`select id from messages where line=? and state in ${OPEN}`, chat)) return;
+    if (before !== null) {
+      await connector.setWakes(chat, before);
+      store.run('update lines set before=null where chat=?', chat);
+    }
+    if (goesTo(chat)) return; // put through again just now
+    if (store.get('select id from messages where line=? and received>=?', chat, since)) await connector.askSummary(chat, `${chat}-${since}`);
+    if (!goesTo(chat)) await endLine(chat);
+  }
+  async function endLine(chat) {
+    store.run("update lines set state='off', before=null where chat=?", chat);
+    const c = await others.get(chat);
+    others.delete(chat);
+    if (c) await c.stop();
+    store.run('delete from kv where k=?', keyOf(chat, 'bb')); // the next time it begins anew, not with what was written since
   }
 
   let pumping = false;
@@ -399,7 +463,7 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
       if (m.state === 'queued') {
         let out = null;
         try {
-          out = await withTime(connector.withdraw(m.id), L.deliverMs);
+          out = await withTime((await connectorOf(m.line)).withdraw(m.id), L.deliverMs);
         } catch (ex) {
           if (!stopping) log('error', `${m.id}: could not be taken back from the agent's waiting line: ${ex.message}`);
         }
@@ -443,7 +507,7 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
           // Tried before, and no telling how it ended: only the agent's own record knows.
           let there = null;
           try {
-            there = await withTime(connector.find(m.id), L.deliverMs);
+            there = await withTime((await connectorOf(m.line)).find(m.id), L.deliverMs);
           } catch (ex) {
             await trouble(ex);
             continue;
@@ -458,7 +522,7 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
         const p = prompt(m);
         tx(() => setState(m, 'sending', { tried: now() }));
         try {
-          const r = await withTime(connector.deliver(p.message), L.deliverMs);
+          const r = await withTime((await connectorOf(m.line)).deliver(p.message), L.deliverMs);
           if (stopping) return;
           tx(() => {
             p.sent();
@@ -511,14 +575,16 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
       if (why && !online(m.device)) notice('failed', m.id, { kind: 'failed', id: m.id, text: why, said: m.text.slice(0, 200), again, inserts: [], link });
     }
   }
-  const agent = {
+  const keyOf = (line, k) => `agent.${line ? line + '.' : ''}${k}`;
+  /** What a connector answers through. line: the chat it stands for, null: the usual one. */
+  const agentOf = (line) => ({
     tx,
-    get: (k, other) => store.getKv('agent.' + k, other),
-    set: (k, v) => store.setKv('agent.' + k, v),
+    get: (k, other) => store.getKv(keyOf(line, k), other),
+    set: (k, v) => store.setKv(keyOf(line, k), v),
     /** Ids it still owes an answer, oldest first. */
-    open: () => store.all(`select id from messages where state in ('sending','queued','there','working','paused') order by seq`).map((m) => m.id),
+    open: () => store.all(`select id from messages where line is ? and state in ('sending','queued','there','working','paused') order by seq`, line).map((m) => m.id),
     /** Ids it was given that it hasn't begun, as far as known here. */
-    given: () => store.all("select id from messages where state in ('queued','there') order by seq").map((m) => m.id),
+    given: () => store.all("select id from messages where line is ? and state in ('queued','there') order by seq", line).map((m) => m.id),
     isOpen: (id) => open([id]).length > 0,
     working: (ids) => tx(() => open(ids).forEach((m) => m.state !== 'working' && setState(m, 'working'))),
     /**
@@ -539,7 +605,7 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
       tx(() => {
         goesOn();
         const grp = crypto.randomUUID();
-        const item = { grp, raw: piece.raw, title: piece.title, text: piece.text, fate: 'open' };
+        const item = { grp, raw: piece.raw, title: piece.title, text: piece.text, fate: 'open', line };
         if (ids.length) {
           for (const m of newest(ids)) {
             if (m.state !== 'working') setState(m, 'working');
@@ -547,16 +613,16 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
           }
           return;
         }
-        const calls = callsOpen();
+        const calls = callsOpen().filter((c) => c.line === line); // only the chat the user talks to is heard
         for (const c of calls) put(c.device, piece.t, { call: c.id, ...item });
-        if (!calls.length) log('news', 'no call is on: it stands in the conversation');
+        if (!calls.length) log('news', 'no call with this chat is on: it stands in the conversation');
       }),
     /** The answer to these is complete, or (`why`) none will come. */
     finish: (ids, end) => tx(() => finish(ids, end)),
     /** The agent may have lost the instructions: they go along in full with the next message. */
-    forgot: () => store.setKv('instructed', null),
-    trouble: (why) => health(false, why),
-    well: () => health(true),
+    forgot: () => store.setKv(instructed(line), null),
+    trouble: (why) => (line ? log('error', `${line}: ${why}`) : health(false, why)),
+    well: () => line || health(true),
     log,
     /** The conversation of a meeting can't be continued. */
     meetingLost: (id, why) => meetings.lost(id, why),
@@ -565,7 +631,8 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
     meetingForgot: (id) => meetings.forgot(id),
     /** Whether the agent has something of this meeting it isn't through with. */
     meetingWaits: (id) => meetings.waits(id),
-  };
+  });
+  const agent = agentOf(null);
 
   /** What is no longer needed goes: items and texts after 14 days (files: server.js). */
   function tidy() {
@@ -599,6 +666,11 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
       tx(() => store.all("select distinct m.* from messages m join items i on i.msg=m.id where m.state in ('done','failed') and i.fate='open'").forEach((m) => settleMessage(m)));
       runNotices();
       pump();
+      if (c.line) {
+        const t = setInterval(tend, L.lineMs);
+        t.unref();
+        timers.add(t);
+      }
       meetings.start();
     },
     async stop() {
@@ -606,6 +678,8 @@ export function createCore({ store, instructions, commands = {}, link = null, fi
       for (const t of timers) clearTimeout(t), clearInterval(t);
       if (wake) wake();
       await meetings.stop();
+      if (tending) await tending;
+      for (const c of others.values()) await (await c).stop();
       if (connector) await connector.stop();
       for (let i = 0; i < 40 && (running || pumping); i++) await new Promise((r) => setTimeout(r, 50));
     },

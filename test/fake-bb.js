@@ -50,6 +50,28 @@ export async function fakeBb({ chat = 'thr_test', answer = null, port = 0 } = {}
     b.accept(requestId, t);
     return t;
   };
+  /** Another chat beside the one behind the address. */
+  b.add = (x) => {
+    const made = { got: [], status: 'idle', events: [], createdAt: Date.now(), ...x };
+    b.made.push(made);
+    made.push = (type, data, turnId) => {
+      made.events.push({ seq: made.events.length + 1, type, data, scope: turnId ? { kind: 'turn', turnId } : {}, createdAt: Date.now() });
+      if (!b.faults.deaf) for (const ws of wss.clients) if (ws.also?.has(made.id)) ws.send(JSON.stringify({ type: 'changed', entity: 'thread', id: made.id, changes: ['events-appended'], metadata: { eventTypes: [type] } }));
+    };
+    made.take = (text) => made.push('client/turn/requested', { requestId: 'c' + made.events.length, input: [{ type: 'text', text }] });
+    /** A turn of its own that answers the newest request, or (request false) that nobody asked for. */
+    made.answer = (text, { request = true, end = true } = {}) => {
+      const t = made.id + '-turn' + made.events.length;
+      made.push('turn/started', {}, t);
+      if (request) made.push('turn/input/accepted', { clientRequestId: made.events.findLast((e) => e.type === 'client/turn/requested').data.requestId }, t);
+      const itemId = 'item-' + t;
+      made.push('item/agentMessage/delta', { itemId, delta: text }, t);
+      made.push('item/completed', { item: { type: 'agentMessage', id: itemId, text } }, t);
+      const over = () => made.push('turn/completed', { status: 'completed' }, t);
+      return end ? over() : over;
+    };
+    return made;
+  };
   b.release = () => b.queued.splice(0).forEach((q) => taken(q.content[0].text));
   const server = http.createServer(async (req, res) => {
     let raw = '';
@@ -62,21 +84,20 @@ export async function fakeBb({ chat = 'thr_test', answer = null, port = 0 } = {}
     if (url.pathname === '/api/v1/threads') {
       if (req.method === 'GET') return reply(200, b.made.filter((x) => x.parentThreadId === url.searchParams.get('parentThreadId')).map((x) => ({ id: x.id, title: x.title, createdAt: x.createdAt })));
       const x = JSON.parse(raw);
-      const made = { ...x, id: 'thr_made' + (b.made.length + 1), createdAt: Date.now(), got: [x.input[0].text], status: 'active', events: [] };
-      b.made.push(made);
-      made.push = (type, data) => {
-        made.events.push({ seq: made.events.length + 1, type, data, scope: {}, createdAt: Date.now() });
-        if (!b.faults.deaf) for (const ws of wss.clients) if (ws.also?.has(made.id)) ws.send(JSON.stringify({ type: 'changed', entity: 'thread', id: made.id, changes: ['events-appended'], metadata: { eventTypes: [type] } }));
-      };
-      made.take = (text) => made.push('client/turn/requested', { requestId: 'c' + made.events.length, input: [{ type: 'text', text }] });
+      const made = b.add({ ...x, id: 'thr_made' + (b.made.length + 1), got: [x.input[0].text], status: 'active' });
       made.take(made.got[0]);
       return b.faults.lostCreate ? (b.faults.lostCreate--, req.socket.destroy()) : reply(201, { id: b.made.at(-1).id });
     }
     if (url.pathname.endsWith('/rpc/decision.get')) return b.decision === undefined ? reply(404, { message: 'no such plugin' }) : reply(200, { ok: true, result: b.decision && { ...b.decision, observedAt: Math.min(b.decision.observedAt, Date.now()) } });
     const other = b.made.find((x) => `${url.pathname}/`.startsWith(`/api/v1/threads/${x.id}/`));
     if (other) {
-      if (url.pathname.endsWith('/send')) return other.got.push(JSON.parse(raw).input[0].text), other.take(other.got.at(-1)), reply(200, { ok: true, delivery: 'sent' });
-      if (url.pathname.endsWith(other.id)) return reply(200, { id: other.id, status: other.status });
+      if (url.pathname.endsWith('/send')) {
+        const key = other.id + req.headers['idempotency-key'];
+        if (!keys.has(key)) keys.set(key, true), other.got.push(JSON.parse(raw).input[0].text), other.take(other.got.at(-1));
+        return b.faults.lostReply ? (b.faults.lostReply--, req.socket.destroy()) : reply(200, { ok: true, delivery: 'sent' });
+      }
+      if (url.pathname.endsWith(other.id) && req.method === 'PATCH') Object.assign(other, JSON.parse(raw));
+      if (url.pathname.endsWith(other.id)) return reply(200, { ...other, got: undefined, events: undefined });
       if (!url.pathname.endsWith('/events')) return reply(200, []);
       const q = url.searchParams;
       const rows = other.events.filter((e) => e.seq > Number(q.get('afterSeq') || 0) && (!q.get('types') || q.get('types').split(',').includes(e.type)));

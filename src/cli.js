@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
 
 const HELP = `dd-link: the service between the voice app Dictate & Delegate and your agent
 
@@ -21,6 +22,8 @@ const HELP = `dd-link: the service between the voice app Dictate & Delegate and 
       --instructions <file>   your own text for the agent (default: a copy you can edit in the folder below)
       --device "…"         name of the first device  --port 8797        --no-service   don't install a service
   dd-link device add "<name>" | list | revoke <number or name>      add shows a link that works once, within 24 hours
+  dd-link put-through thr_…   for your agent, during a call (bb only): from now on you talk with this chat, until the call ends
+  dd-link put-through back    the same call goes on with the usual chat
   dd-link status           is it running, is the agent there, what is open, what failed
   dd-link log [-f] [-n 100]
   dd-link restart | remove
@@ -87,6 +90,7 @@ if (cmd === 'fake' || cmd === '--fake') {
   if (cmd === 'setup') await setup();
   else if (cmd === 'run') await runService();
   else if (cmd === 'device' || cmd === 'devices') await devices();
+  else if (cmd === 'put-through') await through();
   else if (cmd === 'status') await status();
   else if (cmd === 'log') process.exitCode = svc.log(v.lines, v.follow);
   else if (cmd === 'restart') config(), svc.restart(), console.log('Restarted.');
@@ -201,7 +205,7 @@ if (cmd === 'fake' || cmd === '--fake') {
     let link;
     try {
       // notHeard: what onProblem was called in settings from before 25 December 2026.
-      link = await startLink({ dir, port: c.port, connector: make(c.agent), name: c.name, open: c.open || null, commands: { onProblem: c.onProblem || c.notHeard, onReport: c.onReport, onData: c.onData }, instructions: c.instructions, meetings: c.meetings, log });
+      link = await startLink({ dir, port: c.port, connector: make(c.agent), name: c.name, back: `"${process.execPath}" "${fileURLToPath(import.meta.url)}" put-through back --dir "${dir}"`, open: c.open || null, commands: { onProblem: c.onProblem || c.notHeard, onReport: c.onReport, onData: c.onData }, instructions: c.instructions, meetings: c.meetings, log });
     } catch (ex) {
       log('error', `could not start: ${ex.code === 'EADDRINUSE' ? `port ${c.port} is in use, maybe by another one of these` : ex.message}`);
       process.exit(1);
@@ -217,6 +221,20 @@ if (cmd === 'fake' || cmd === '--fake') {
         await link.stop();
         process.exit(0);
       });
+  }
+
+  async function through() {
+    const c = config();
+    const [where] = words;
+    if (!where) fail('Where to? dd-link put-through thr_… | back');
+    const { putThrough, putBack } = await import('./lines.js');
+    const make = (await import(`./connectors/${c.agent.kind}.js`)).default;
+    try {
+      if (where === 'back') await withStore(putBack), console.log(`The user is back with ${c.name}. What they say from now on goes there.`);
+      else console.log(`The user is through to "${await withStore((s) => putThrough(s, make(c.agent), where))}". What they say from now on goes there. Tell them in one sentence whom they are talking to now, and say nothing more.`);
+    } catch (ex) {
+      fail(ex.message);
+    }
   }
 
   async function devices() {

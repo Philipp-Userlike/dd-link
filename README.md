@@ -105,6 +105,19 @@ dd-link remove                 # the service; its data stays
 
 Everything lies in `~/.dd-link`: `config.json`, `instructions.txt`, `link.db` (messages and answers, 14 days) and `files/` (what came with messages, 14 days). For a second agent, run a second dd-link with `--dir` and another folder.
 
+### Talking with another chat (bb only)
+
+During a call you can ask your agent to put you through to another chat in bb. From then on, what you say in this call goes to that chat, and its answers are read aloud. Ask that chat to bring you back, or hang up: the next call begins with the usual chat.
+
+Your agent has to know how. Put this into its instructions, with the path to your dd-link:
+
+> When the user wants to talk to another chat during a call, run `node …/dd-link/src/cli.js put-through thr_…` with that chat's id, and tell them in one sentence whom they are talking to now.
+
+- The other chat gets `put-through.md` and `for-your-agent.md` with your first message, so it needs no preparation.
+- Only the chat you are talking to is read aloud. What the usual chat writes meanwhile stands in its conversation.
+- While you are through, the other chat's answers don't notify its parent chat in bb. When you have left, it is asked for a summary for the usual chat, if you said something to it.
+- Dictations always go to the usual chat.
+
 ### What your agent has to know
 
 A message only says where it comes from: it begins with `[voice app: call]` or `[voice app: dictated]` and an id, and in a call tells what you didn't hear of the last answers. How to answer belongs in your agent's own instructions (`CLAUDE.md`, a skill, a system prompt): [for-your-agent.md](for-your-agent.md) is a text for that. Without it answers arrive all the same, but the agent doesn't know that they are read aloud, and texts to insert and later news don't work. If your agent has no place for it, paste the text into `~/.dd-link/instructions.txt` under a line `=== instructions ===`: then it goes along with the first message, again after the agent's context was summarised, when you changed it, and every 50 messages. A setup from before 25 December 2026 has it there already, and it still goes along; only the mark now stands at the beginning of a message, where that text says "at its end".

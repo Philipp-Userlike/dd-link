@@ -20,7 +20,8 @@ export function findBb(env = process.env) {
  * meetingChat: what a meeting's own chat has otherwise than the chat behind the address, e.g. {"serviceTier": "default"}
  * (model, reasoningLevel, serviceTier, permissionMode).
  */
-export default function bb({ chat, server, tokenFile = null, meetingChat = {}, timeoutMs = 20_000, lookMs = 60_000, stopMs = 3000, pingMs = 20_000 }) {
+export default function bb(options) {
+  const { chat, server, tokenFile = null, meetingChat = {}, timeoutMs = 20_000, lookMs = 60_000, stopMs = 3000, pingMs = 20_000 } = options;
   let agent;
   let ws = null;
   let stopped = false;
@@ -459,8 +460,34 @@ export default function bb({ chat, server, tokenFile = null, meetingChat = {}, t
     }
   }
 
+  // ---- another chat the user is put through to for a while
+
+  const other = (id) => `/api/v1/threads/${encodeURIComponent(id)}`;
+  const lines = {
+    line: (id) => bb({ ...options, chat: id }),
+    async look(id) {
+      if (id === chat) throw new Error('That is the chat the user talks to anyway.');
+      const t = await api('GET', other(id)).catch((ex) => {
+        throw ex.status === 404 ? new Error(`There is no chat ${id} in bb.`) : ex;
+      });
+      if (t.archivedAt) throw new Error(`"${t.title}" is archived.`);
+      return { title: t.title };
+    },
+    /** Whether its answers wake the chat above it: not while the user hears them already. */
+    wakes: async (id) => (await api('GET', other(id))).parentNotifications,
+    setWakes: (id, parentNotifications) => api('PATCH', other(id), { parentNotifications }),
+    quiet: 'stuck',
+    /** key: the same for the same request, so that asking again after a lost reply isn't a second one. */
+    async askSummary(id, key) {
+      const t = await api('GET', other(id));
+      const how = t.parentThreadId === chat && t.parentNotifications === 'auto' ? 'Your answer to this message goes there by itself.' : `Send it with: bb thread tell ${chat} --message-file -`;
+      await send(id, `[voice app] The user isn't on the phone with you any more; nothing you write is read aloud now. Write a short summary for the chat they usually talk to: what they decided, what they asked for, and what is still open. ${how}`, 'dd-link-summary-' + key);
+    },
+  };
+
   return {
     meeting,
+    ...lines,
     async start(a) {
       agent = a;
       const old = agent.get('bb');

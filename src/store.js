@@ -37,6 +37,8 @@ export function openStore(file) {
   for (const [c, type] of [['invited', 'integer'], ['pending', 'text'], ['used', 'text']]) if (!has.has(c)) db.exec(`alter table devices add column ${c} ${type}`);
   // line: the chat a call, a message or an item belongs to; null: the usual one.
   for (const t of ['calls', 'messages', 'items']) if (!db.prepare(`pragma table_info(${t})`).all().some((c) => c.name === 'line')) db.exec(`alter table ${t} add column line text`);
+  // answer: which of the agent's texts is the answer to this message (core.js, write); null: none yet.
+  if (!db.prepare('pragma table_info(messages)').all().some((c) => c.name === 'answer')) db.exec('alter table messages add column answer text');
   if (file !== ':memory:') fs.chmodSync(file, 0o600);
   const ready = new Map();
   const q = (sql) => {

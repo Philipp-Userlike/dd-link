@@ -78,8 +78,8 @@ test('hanging up is enough: the next call begins with the usual chat, and a dict
   assert.equal(b.got.length, 2);
 });
 
-test('news while put through: only that of the chat the user talks to is heard', async (t) => {
-  const { b, shed, app, call, through } = await scene(t);
+test('news while put through: read aloud from no chat, and only the one the user talks to is told so', async (t) => {
+  const { b, s, shed, app, call, say, through } = await scene(t);
   await call('c1', 'started');
   await through();
   await until(() => shed.parentNotifications === 'stuck');
@@ -89,8 +89,12 @@ test('news while put through: only that of the chat the user talks to is heard',
   b.end(turn);
   await wait(100);
   shed.answer('Hm. <tell>I found the number you wanted.</tell>', { request: false });
-  await app.until(() => app.items.length);
-  assert.deepEqual(app.items.map((i) => i.text), ['I found the number you wanted.']);
+  await until(() => s.log.some((l) => l.startsWith('unread')));
+  say('and?', 'c1');
+  await until(() => shed.got.length === 1);
+  assert.match(shed.got[0], /didn't hear this from you: "I found the number you wanted\."\]/);
+  assert.doesNotMatch(shed.got[0], /tests are through/);
+  assert.deepEqual(app.items, []);
 });
 
 test('what was not heard is told to the chat that said it', async (t) => {

@@ -243,10 +243,10 @@ export default function bb(options) {
   }
 
   // What it answers is decided when a text begins: a message that comes in the middle of it isn't answered by it.
-  const itemOf = (id, turn) => (s.items[id] ||= { turn, ids: [...turnOf(turn).ids], text: '', out: 0 });
+  const itemOf = (id, turn) => (s.items[id] ||= { id, turn, ids: [...turnOf(turn).ids], text: '', out: 0 });
   function write(i, final) {
     const all = pieces(i.text, { final, only: !i.ids.length });
-    for (const p of all.slice(i.out)) agent.write(i.ids, p);
+    for (const p of all.slice(i.out)) agent.write(i.ids, p, i.id);
     i.out = Math.max(i.out, all.length);
     if (i.ids.length && all.length) turnOf(i.turn).wrote = true;
   }

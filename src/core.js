@@ -91,9 +91,14 @@ export function createCore({ store, name = 'Agent', back = '', instructions, com
     const at = now();
     const frame = { n, t, ...(t === 'page' ? {} : { to }), ...(t === 'say' ? { call } : {}), ...(t === 'insert' ? { title } : {}), ...rest, at };
     store.run('insert into items (device,n,t,msg,call,frame,raw,title,grp,fate,at,line) values (?,?,?,?,?,?,?,?,?,?,?,?)', device, n, t, t === 'page' ? rest.meeting : to, call, JSON.stringify(frame), raw, title, grp, fate, at, line);
-    outbox.push([device, frame]);
+    if (t !== 'unread') outbox.push([device, frame]);
   }
-  const since = (device, n) => store.all('select frame from items where device=? and n>? order by n', device, n).map((r) => JSON.parse(r.frame));
+  /** Not for the app: it would read it aloud. The agent is told with the next message of the user. */
+  function unread(device, item) {
+    put(device, 'unread', { ...item, fate: 'owed' });
+    log('unread', `${item.to || 'news'}: ${item.text.length} letters, the agent is told with the next message`);
+  }
+  const since = (device, n) => store.all("select frame from items where device=? and n>? and t!='unread' order by n", device, n).map((r) => JSON.parse(r.frame));
 
   const meetings = createMeetings({ store, tx, put, instructions, connector: () => connector, way: () => way, dir: meetingsDir, open: link, send: (d, f) => outbox.push([d, f]), limits: L, log });
 
@@ -174,6 +179,7 @@ export function createCore({ store, name = 'Agent', back = '', instructions, com
       if (i.t === 'insert') continue;
       const rest = restAfter(text, i.upto);
       if (i.upto && rest !== text) g.heard = i.upto.trim();
+      if (g.rest && !/\s$/.test(g.rest)) g.rest += ' ';
       g.rest += rest === text ? i.raw : rest + (/\s+$/.exec(i.raw) || [''])[0];
     }
     for (const g of groups.values()) g.rest = g.rest.trim();
@@ -595,13 +601,18 @@ export function createCore({ store, name = 'Agent', back = '', instructions, com
       tx(() => {
         const list = open(ids);
         list.forEach((m) => (m.state !== 'paused' || m.why !== why) && setState(m, 'paused', { why }));
+        for (const m of list) store.run('update messages set answer=null where id=?', m.id); // it was only begun: what comes after the pause is read, too
         if (!aloud || store.getKv('pauseSaid')) return;
         const calls = new Map(list.filter((m) => m.call && callState(m.device, m.call) === 'on').map((m) => [m.device, m.call]));
         for (const [device, call] of calls) put(device, 'say', { call, text: spokenPause(aloud) });
         if (calls.size) store.setKv('pauseSaid', true);
       }),
-    /** A piece of the answer (see pieces.js). Without ids: news. */
-    write: (ids, piece) =>
+    /**
+     * A piece of the answer (see pieces.js). Without ids: news. text: which of the agent's texts it is from, if it can write
+     * several for one message. In a call only the first one is read aloud, so that the user can stay on one point; the rest,
+     * and news, the agent is told as not heard with the next message.
+     */
+    write: (ids, piece, text = '') =>
       tx(() => {
         goesOn();
         const grp = crypto.randomUUID();
@@ -609,12 +620,14 @@ export function createCore({ store, name = 'Agent', back = '', instructions, com
         if (ids.length) {
           for (const m of newest(ids)) {
             if (m.state !== 'working') setState(m, 'working');
-            put(m.device, piece.t, { to: m.id, call: m.call, ...item });
+            if (piece.t === 'say' && m.answer === null) store.run('update messages set answer=? where id=?', text, m.id);
+            if (m.call && piece.t === 'say' && (m.answer ?? text) !== text) unread(m.device, { to: m.id, call: m.call, ...item });
+            else put(m.device, piece.t, { to: m.id, call: m.call, ...item });
           }
           return;
         }
-        const calls = callsOpen().filter((c) => c.line === line); // only the chat the user talks to is heard
-        for (const c of calls) put(c.device, piece.t, { call: c.id, ...item });
+        const calls = callsOpen().filter((c) => c.line === line);
+        for (const c of calls) piece.t === 'say' ? unread(c.device, { call: c.id, ...item }) : put(c.device, piece.t, { call: c.id, ...item });
         if (!calls.length) log('news', 'no call with this chat is on: it stands in the conversation');
       }),
     /** The answer to these is complete, or (`why`) none will come. */

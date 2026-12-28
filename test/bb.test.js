@@ -60,17 +60,37 @@ test('steered in: each text belongs to the newest message it could know; both en
   assert.equal(app.items.filter((i) => i.t === 'done').length, 2);
 });
 
-test('turns nobody asked for: only <tell> gets out, and helpers never', async (t) => {
+test('turns nobody asked for: nothing is read aloud, and the agent is told only what stood in <tell>, never what helpers wrote', async (t) => {
   const out = sink();
-  const { b, app } = await scene(t, { commands: { onProblem: out.command } });
+  const { b, s, app } = await scene(t, { commands: { onProblem: out.command } });
   await app.got(app.send({ t: 'call', call: 'c1', state: 'started' }));
   const turn = b.start();
   b.push('item/completed', { item: { type: 'agentMessage', id: 'h', text: 'A helper.', parentToolCallId: 'x' } }, turn);
   b.write(turn, 'Thinking to myself. <tell>The flat is still free.</tell> Handed over.');
   b.end(turn);
-  await app.until(() => app.items.length === 1);
-  await wait(100);
-  assert.deepEqual(app.items.map((i) => [i.to, i.text]), [[null, 'The flat is still free.']]);
+  await until(() => s.log.some((l) => l.startsWith('unread')));
+  app.said('and?', { call: 'c1' });
+  await until(() => b.got.length === 1);
+  assert.match(b.got[0], /didn't hear this from you: "The flat is still free\."\]/);
+  assert.deepEqual(app.items, []);
+});
+
+test('in a call, what it writes in the same turn after its answer is not read aloud, also after a restart', async (t) => {
+  const { b, s, app } = await scene(t);
+  await app.got(app.send({ t: 'call', call: 'c1', state: 'started' }));
+  const id = app.said('go', { call: 'c1' });
+  await until(() => b.got.length);
+  const turn = b.start();
+  b.accept(request(b), turn);
+  b.write(turn, 'The first sentence. The second one.');
+  await app.until(() => app.items.length === 2);
+  await s.stop();
+  const again = await up(t, { dir: s.dir, connector: bb({ chat: b.chat, server: b.url }) });
+  b.write(turn, 'Something else came in.');
+  b.end(turn);
+  await until(() => again.log.some((l) => l.startsWith('done')));
+  assert.deepEqual(again.store.all('select t, frame from items order by n').map((i) => [i.t, JSON.parse(i.frame).text]), [['say', 'The first sentence.'], ['say', 'The second one.'], ['unread', 'Something else came in.'], ['done', undefined]]);
+  assert.equal(JSON.parse(again.store.get("select frame from items where t='unread'").frame).to, id);
 });
 
 test('how a turn can fail: each time the reason arrives', async (t) => {

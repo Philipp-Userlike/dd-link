@@ -19,7 +19,7 @@ Say a word in a message, and it happens for that message:
   limit    a usage limit: waiting with the reason, said aloud once in a call, the answer 10 s later
   long     twelve sentences, to talk over
   insert   a text to insert comes along
-  news     5 s after it, news nobody asked for
+  news     5 s after it, news nobody asked for (the app doesn't get it; the log has a line)
   refuse   refused, again: false        busy   refused, again: true (the same id is taken the next time)
   lost     taken and kept, but the connection is cut before got    cut   cut in the middle of the answer
 

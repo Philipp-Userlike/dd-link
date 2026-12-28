@@ -74,22 +74,52 @@ test('hung up: what is in missed, in neither list, or written afterwards is told
   assert.deepEqual(out.read(), []);
 });
 
-test('news: read aloud in a call, and only in the conversation without one', async (t) => {
+test('news: never read aloud; in a call the agent is told with the next message, once', async (t) => {
   const { h, out, s, app, call, start } = await scene(t);
   h.agent.write([], { t: 'say', text: 'Before the call.', raw: 'Before the call.' });
   await start();
   for (const text of ['In the call. ', 'Two sentences.']) h.agent.write([], { t: 'say', text: text.trim(), raw: text });
-  await app.until(() => app.items.length === 2);
-  assert.deepEqual(app.items.map((i) => [i.to, i.call, i.text]), [[null, call, 'In the call.'], [null, call, 'Two sentences.']]);
-  await app.got(app.send({ t: 'call', call, state: 'ended', missed: [{ n: app.items[0].n, upTo: null }] }));
-  const next = newId();
-  await app.got(app.send({ t: 'call', call: next, state: 'started' }));
-  app.said('hello', { call: next });
+  const a = app.said('hello', { call });
   const { prompt } = await at(h, 0);
-  assert.match(prompt, /in the conversation: "In the call\. Two sentences\."/); // one note, not one per sentence
+  assert.match(prompt, /didn't hear this from you: "In the call\. Two sentences\."/); // one note, not one per sentence
   assert.doesNotMatch(prompt, /Before/);
+  h.say(a, 'Hello.');
+  await app.end(a);
+  assert.deepEqual(app.items.map((i) => i.t + (i.text || '')), ['sayHello.', 'done']);
+  app.said('go on', { call });
+  assert.doesNotMatch((await at(h, 1)).prompt, /In the call/);
   assert.deepEqual(out.read(), []);
   assert.ok(s.log.some((l) => /it stands in the conversation/.test(l)));
+});
+
+test('in a call only the first text after a message is read aloud; the agent is told the rest with the next message', async (t) => {
+  const { h, app, call, start } = await scene(t);
+  await start();
+  const a = app.said('is it done?', { call });
+  await at(h, 0);
+  const write = (id, text, from) => h.agent.write([id], { t: 'say', text, raw: text }, from);
+  write(a, 'Yes, it is done.', 'one');
+  write(a, 'Since this morning.', 'one');
+  write(a, 'By the way, the parcel is here.', 'two');
+  h.agent.write([a], { t: 'insert', text: 'Hi Anna', raw: '', title: null }, 'two');
+  h.agent.finish([a]);
+  await app.end(a);
+  assert.deepEqual(app.items.map((i) => i.t + (i.text || '')), ['sayYes, it is done.', 'saySince this morning.', 'insertHi Anna', 'done']);
+  app.send({ t: 'heard', ns: app.items.map((i) => i.n) });
+  const b = app.said('good', { call });
+  assert.match((await at(h, 1)).prompt, /didn't hear this from you: "By the way, the parcel is here\."\]/);
+  write(b, 'The parcel is here.', 'three');
+  h.agent.finish([b]);
+  await app.end(b);
+  assert.equal(app.text(b), 'The parcel is here.');
+  // Someone who dictated reads the answer: it stays whole.
+  const c = app.said('a dictation');
+  await at(h, 2);
+  write(c, 'One.', 'four');
+  write(c, 'Two.', 'five');
+  h.agent.finish([c]);
+  await app.end(c);
+  assert.equal(app.text(c), 'One. Two.');
 });
 
 test('a dictation: the app gets the answer, nobody is notified, and the agent is not told anything was missed', async (t) => {
@@ -190,18 +220,32 @@ test('back in the call after a long gap: all of it still comes, and the agent is
   h.agent.write([a], { t: 'insert', text: 'Hi Anna', raw: '', title: 'To Anna' });
   h.say(a, 'And this during the gap.');
   await wait(600);
-  h.agent.write([], { t: 'say', text: 'The parcel is here.', raw: 'The parcel is here.', title: null });
   const back = client(d.link, { box, after: n });
   t.after(back.close);
-  await back.until(() => back.items.length === 4);
-  assert.deepEqual(back.items.map((i) => i.t), ['insert', 'say', 'done', 'say']);
-  const [, say, , news] = back.items;
-  back.send({ t: 'heard', ns: [1, news.n] });
+  await back.until(() => back.items.length === 3);
+  assert.deepEqual(back.items.map((i) => i.t), ['insert', 'say', 'done']);
+  const [, say] = back.items;
+  back.send({ t: 'heard', ns: [1] });
   back.said('go on', { call, missed: [{ n: say.n, upTo: 'And this' }] });
   const { prompt } = await at(h, 1);
   assert.match(prompt, /heard only up to: "And this" Not heard: "during the gap\."/);
-  assert.doesNotMatch(prompt, /parcel|before the gap/);
+  assert.doesNotMatch(prompt, /before the gap/);
   assert.deepEqual(out.read(), []);
+});
+
+test('an answer that was only begun before a pause: what comes after it is read aloud, too', async (t) => {
+  const { h, app, call, start } = await scene(t);
+  await start();
+  const a = app.said('tell me', { call });
+  await at(h, 0);
+  h.agent.write([a], { t: 'say', text: 'The first half.', raw: 'The first half.' }, 'one');
+  h.agent.pause([a], 'overloaded');
+  h.agent.working([a]);
+  h.agent.write([a], { t: 'say', text: 'And the second.', raw: 'And the second.' }, 'two');
+  h.agent.write([a], { t: 'say', text: 'Something else.', raw: 'Something else.' }, 'three');
+  h.agent.finish([a]);
+  await app.end(a);
+  assert.equal(app.text(a), 'The first half. And the second.');
 });
 
 test('a limit in a call is said aloud once per pause: no answer, no news, nothing anyone is told the user missed', async (t) => {

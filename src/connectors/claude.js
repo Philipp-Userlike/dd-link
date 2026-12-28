@@ -18,7 +18,7 @@ export default function claude({ folder, model = null, args = [], bin = 'claude'
 
   function write(final) {
     const all = pieces(turn.text, { final, only: !turn.block.length });
-    for (const p of all.slice(turn.out)) agent.write(turn.block, p), (turn.wrote = true);
+    for (const p of all.slice(turn.out)) agent.write(turn.block, p, turn.textId), (turn.wrote = true);
     turn.out = Math.max(turn.out, all.length);
   }
   function start() {
@@ -63,7 +63,7 @@ export default function claude({ folder, model = null, args = [], bin = 'claude'
     } else if (e.type === 'system' && e.subtype === 'compact_boundary') agent.forgot();
     else if (e.type === 'stream_event') {
       const x = e.event;
-      if (x.type === 'content_block_start' && x.content_block?.type === 'text') (turn.text = ''), (turn.out = 0), (turn.block = [...turn.ids]);
+      if (x.type === 'content_block_start' && x.content_block?.type === 'text') (turn.text = ''), (turn.out = 0), (turn.textId = crypto.randomUUID()), (turn.block = [...turn.ids]);
       else if (x.type === 'content_block_delta' && x.delta?.type === 'text_delta') (turn.text += x.delta.text), write(false);
       else if (x.type === 'content_block_stop') write(true), (turn.text = ''), (turn.out = 0);
     } else if (e.type === 'result') {

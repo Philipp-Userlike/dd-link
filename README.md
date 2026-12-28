@@ -124,9 +124,9 @@ A message only says where it comes from: it begins with `[voice app: call]` or `
 
 ### Where the answers are
 
-In a call they are read aloud. Otherwise they stand in your conversation with the agent (a chat in bb; for Claude Code `dd-link status` shows the command that opens it; a program of your own keeps them wherever it does), and so does what the agent writes later, when something it started has finished. A text to insert that answers your message is also offered in the app while that is open. Neither the app nor dd-link notifies you of answers.
+In a call they are read aloud: one answer to each thing you say, the first text the agent writes after it. What it adds later, or writes because something else has finished, isn't read, so that you can stay on one point; the agent is told with your next message and can bring it up then. Outside a call, answers stand in your conversation with the agent (a chat in bb; for Claude Code `dd-link status` shows the command that opens it; a program of your own keeps them wherever it does), and so does what the agent writes later, when something it started has finished. A text to insert that answers your message is also offered in the app while that is open. Neither the app nor dd-link notifies you of answers.
 
-What wasn't played in a call stands there, too, and your agent is told what it was with your first message of the next call.
+What you still hadn't heard when a call ended stands there, too, and your agent is told what it was with your first message of the next call.
 
 If something goes wrong, you can be told: `--on-problem` sets a command that runs when a message got no answer while the app isn't connected, and when a device connected for the first time. It gets one JSON line on its input:
 
